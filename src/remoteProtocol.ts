@@ -20,7 +20,7 @@ export type RemoteButton = {
 
 export type RemotePage = { id: string; name: string; folder: boolean; buttons: RemoteButton[] };
 
-export type RemoteLayout = { columns: number; rows: number; monoEmoji: boolean; pages: RemotePage[] };
+export type RemoteLayout = { columns: number; rows: number; monoEmoji: boolean; autoSwitch: boolean; pages: RemotePage[] };
 
 export type RemoteButtonState = {
   cls: string;
@@ -35,7 +35,10 @@ export type RemoteButtonState = {
 /** 使用率の履歴を送るときの鍵。ボタンの id とは重ならない */
 export const HISTORY_KEY = "$history";
 
-export type RemotePatch = Record<string, RemoteButtonState | Stats[]>;
+/** 前面のアプリに合わせたページの id。なければ null */
+export const AUTO_PAGE_KEY = "$auto";
+
+export type RemotePatch = Record<string, RemoteButtonState | Stats[] | string | null>;
 
 export type ServerMessage =
   | { type: "layout"; layout: RemoteLayout }
@@ -57,6 +60,7 @@ export function remoteLayout(deck: DeckData): RemoteLayout {
     columns: deck.columns,
     rows: deck.rows,
     monoEmoji: !!deck.monoEmoji,
+    autoSwitch: deck.autoSwitch !== false && deck.pages.some((p) => !p.folder && !!p.apps?.length),
     pages: deck.pages.map((p) => ({
       id: p.id,
       name: p.name,

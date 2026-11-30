@@ -1,31 +1,37 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import ReactDOM from "react-dom/client";
 import ButtonFace from "./ButtonFace";
 import StatsGraph, { SERIES_COLORS } from "./StatsGraph";
 import { sizeOf, STATS_SERIES, type Stats } from "./deck";
-import { HISTORY_KEY, type RemoteButton, type RemoteButtonState, type RemoteLayout, type RemotePatch, type ServerMessage } from "./remoteProtocol";
+import { AUTO_PAGE_KEY, HISTORY_KEY, type RemoteButton, type RemoteButtonState, type RemoteLayout, type RemotePatch, type ServerMessage } from "./remoteProtocol";
 import "./App.css";
 import "./remote.css";
 
 const TOKEN_KEY = "sidedeck.remote.token";
+const AUTO_KEY = "sidedeck.remote.auto";
 const PING_MS = 2000;
 const SILENCE_MS = 6000;
 const RETRY_MS = 1000;
+/** スクロールできる画面で、押下とスクロールを見分けるまでの時間と動き */
+const PRESS_DELAY_MS = 150;
+const PRESS_SLOP_PX = 8;
+/** 短いタップでも、押している時間として相手に伝わる長さ */
+const MIN_PRESS_MS = 50;
 
 window.addEventListener("contextmenu", (e) => e.preventDefault());
 
 const store = {
-  get: () => {
+  get: (key: string) => {
     try {
-      return localStorage.getItem(TOKEN_KEY);
+      return localStorage.getItem(key);
     } catch {
       return null;
     }
   },
-  set: (token: string | null) => {
+  set: (key: string, value: string | null) => {
     try {
-      if (token) localStorage.setItem(TOKEN_KEY, token);
-      else localStorage.removeItem(TOKEN_KEY);
+      if (value) localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
     } catch {
       // プライベートブラウズなどで保存できなくても、開いている間は使える
     }
@@ -123,9 +129,17 @@ function Deck({ token, onUnauthorized }: { token: string; onUnauthorized: () => 
   const [toast, setToast] = useState<string | null>(null);
   const [stack, setStack] = useState<string[]>([]);
   const [pressed, setPressed] = useState<string[]>([]);
+  const [auto, setAuto] = useState(() => store.get(AUTO_KEY) !== "off");
+  const autoSwitched = useRef<{ page: string; returnTo: string[] } | null>(null);
   const socket = useRef<WebSocket | null>(null);
   /** 押している指（pointerId → ボタンの id） */
   const held = useRef(new Map<number, string>());
+  /** 押下かスクロールかまだ決まっていない指 */
+  const pending = useRef(new Map<number, { button: RemoteButton; x: number; y: number; timer: number }>());
+  /** 押している間に意味があるボタンの id */
+  const holdIds = useRef(new Set<string>());
+  const grid = useRef<HTMLElement | null>(null);
+  const [scrollable, setScrollable] = useState(false);
   const view = useViewport();
   useWakeLock();
 
@@ -138,10 +152,20 @@ function Deck({ token, onUnauthorized }: { token: string; onUnauthorized: () => 
     if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify({ type, id }));
   };
 
-  const releaseAll = () => {
-    held.current.forEach((id) => send("cancel", id));
+  const dropPending = (pointerId: number) => {
+    window.clearTimeout(pending.current.get(pointerId)?.timer);
+    pending.current.delete(pointerId);
+  };
+
+  const clearHeld = () => {
+    [...pending.current.keys()].forEach(dropPending);
     held.current.clear();
     setPressed([]);
+  };
+
+  const releaseAll = () => {
+    held.current.forEach((id) => send("cancel", id));
+    clearHeld();
   };
 
   useEffect(() => {
@@ -160,6 +184,7 @@ function Deck({ token, onUnauthorized }: { token: string; onUnauthorized: () => 
         heard = Date.now();
         const m: ServerMessage = JSON.parse(e.data);
         if (m.type === "layout") {
+          holdIds.current = new Set(m.layout.pages.flatMap((p) => p.buttons.filter((b) => b.hold).map((b) => b.id)));
           setLayout(m.layout);
           setOnline(true);
         } else if (m.type === "state") setState((s) => ({ ...s, ...m.patch }));
@@ -168,8 +193,7 @@ function Deck({ token, onUnauthorized }: { token: string; onUnauthorized: () => 
       };
       ws.onclose = () => {
         if (socket.current !== ws) return;
-        held.current.clear();
-        setPressed([]);
+        clearHeld();
         setOnline(false);
         retry = window.setTimeout(connect, RETRY_MS);
       };
@@ -180,8 +204,7 @@ function Deck({ token, onUnauthorized }: { token: string; onUnauthorized: () => 
       const old = socket.current;
       socket.current = null;
       old?.close();
-      held.current.clear();
-      setPressed([]);
+      clearHeld();
       setOnline(false);
       connect();
     };
@@ -211,6 +234,53 @@ function Deck({ token, onUnauthorized }: { token: string; onUnauthorized: () => 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
+  const autoPage = state[AUTO_PAGE_KEY] as string | null | undefined;
+  const autoOn = auto && !!layout?.autoSwitch;
+  useEffect(() => {
+    if (!layout || autoPage === undefined) return;
+    if (!autoOn) {
+      autoSwitched.current = null;
+      return;
+    }
+    const firstRoot = layout.pages.find((p) => !p.folder);
+    const current = stack.length ? stack : firstRoot ? [firstRoot.id] : [];
+    const currentId = current[current.length - 1];
+    const prev = autoSwitched.current;
+    if (autoPage) {
+      if (autoPage === currentId) return;
+      // 自動切替先から別の自動切替先へ移るときは、最初の戻り先を引き継ぐ
+      autoSwitched.current = { page: autoPage, returnTo: prev?.page === currentId ? prev.returnTo : current };
+      releaseAll();
+      setStack([autoPage]);
+    } else if (prev) {
+      // 自分でページを移動していたら、戻さない
+      if (prev.page === currentId) {
+        releaseAll();
+        setStack(prev.returnTo);
+      }
+      autoSwitched.current = null;
+    }
+    // 前面のアプリか設定が変わったときだけ判定する（ページ移動では再判定しない）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoPage, autoOn]);
+
+  useLayoutEffect(() => {
+    const g = grid.current;
+    setScrollable(!!g?.classList.contains("flow") && g.scrollHeight > g.clientHeight);
+  });
+
+  // 押し始めたあとの指の動きで、スクロールに変わらないようにする。React の onTouchMove は passive なので使えない
+  const ready = !!layout;
+  useEffect(() => {
+    const g = grid.current;
+    if (!g) return;
+    const move = (e: TouchEvent) => {
+      if (e.cancelable && [...held.current.values()].some((id) => holdIds.current.has(id))) e.preventDefault();
+    };
+    g.addEventListener("touchmove", move, { passive: false });
+    return () => g.removeEventListener("touchmove", move);
+  }, [ready]);
+
   if (!layout) return <div className="remote-status">PC に接続しています…</div>;
 
   const roots = layout.pages.filter((p) => !p.folder);
@@ -222,23 +292,53 @@ function Deck({ token, onUnauthorized }: { token: string; onUnauthorized: () => 
     setStack(next);
   };
 
-  const down = (e: PointerEvent<HTMLButtonElement>, b: RemoteButton) => {
-    if (!online || e.button !== 0 || [...held.current.values()].includes(b.id)) return;
-    if (b.disabled || b.folder) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    held.current.set(e.pointerId, b.id);
+  const begin = (key: number, b: RemoteButton) => {
+    if ([...held.current.values()].includes(b.id)) return;
+    held.current.set(key, b.id);
     setPressed((p) => [...p, b.id]);
     send("down", b.id);
   };
 
-  const up = (e: PointerEvent<HTMLButtonElement>, cancelled: boolean) => {
-    const id = held.current.get(e.pointerId);
+  const down = (e: PointerEvent<HTMLButtonElement>, b: RemoteButton) => {
+    if (!online || e.button !== 0 || [...held.current.values()].includes(b.id)) return;
+    if (b.disabled || b.folder) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (!b.hold || !scrollable || e.pointerType === "mouse") return begin(e.pointerId, b);
+    const { pointerId, clientX: x, clientY: y } = e;
+    const timer = window.setTimeout(() => {
+      pending.current.delete(pointerId);
+      begin(pointerId, b);
+    }, PRESS_DELAY_MS);
+    pending.current.set(pointerId, { button: b, x, y, timer });
+  };
+
+  const move = (e: PointerEvent) => {
+    const p = pending.current.get(e.pointerId);
+    if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > PRESS_SLOP_PX) dropPending(e.pointerId);
+  };
+
+  const end = (key: number, type: "up" | "cancel") => {
+    const id = held.current.get(key);
     if (id === undefined) return;
-    held.current.delete(e.pointerId);
+    held.current.delete(key);
     setPressed((p) => p.filter((x) => x !== id));
+    send(type, id);
+  };
+
+  const up = (e: PointerEvent<HTMLButtonElement>, cancelled: boolean) => {
+    const waiting = pending.current.get(e.pointerId);
+    if (waiting) {
+      dropPending(e.pointerId);
+      if (cancelled) return;
+      // このあとの lostpointercapture で取り消されないよう、指の id とは別の鍵で持つ
+      const key = -1 - e.pointerId;
+      begin(key, waiting.button);
+      window.setTimeout(() => end(key, "up"), MIN_PRESS_MS);
+      return;
+    }
     const r = e.currentTarget.getBoundingClientRect();
     const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-    send(cancelled || !inside ? "cancel" : "up", id);
+    end(e.pointerId, cancelled || !inside ? "cancel" : "up");
   };
 
   const click = (b: RemoteButton) => {
@@ -268,6 +368,20 @@ function Deck({ token, onUnauthorized }: { token: string; onUnauthorized: () => 
             ))
           )}
         </nav>
+        {layout.autoSwitch && (
+          <button
+            className={`tool ${auto ? "on" : ""}`}
+            aria-label="アプリに合わせてページを切り替える"
+            aria-pressed={auto}
+            onClick={() => {
+              store.set(AUTO_KEY, auto ? "off" : null);
+              setAuto(!auto);
+              showToast(auto ? "ページの自動切替: オフ" : "ページの自動切替: オン");
+            }}
+          >
+            ⚡
+          </button>
+        )}
         {document.fullscreenEnabled && (
           <button
             className="tool"
@@ -279,6 +393,7 @@ function Deck({ token, onUnauthorized }: { token: string; onUnauthorized: () => 
         )}
       </header>
       <main
+        ref={grid}
         className={`grid ${flow ? "flow" : ""}`}
         style={
           flow
@@ -298,11 +413,12 @@ function Deck({ token, onUnauthorized }: { token: string; onUnauthorized: () => 
               style={{
                 gridColumn: flow ? `span ${w}` : `${(b.slot % layout.columns) + 1} / span ${w}`,
                 gridRow: flow ? `span ${h}` : `${Math.floor(b.slot / layout.columns) + 1} / span ${h}`,
-                touchAction: b.hold ? "none" : undefined,
+                touchAction: b.hold && !scrollable ? "none" : undefined,
                 ...(face.color ? { background: face.color } : {}),
               }}
               onClick={() => click(b)}
               onPointerDown={(e) => down(e, b)}
+              onPointerMove={move}
               onPointerUp={(e) => up(e, false)}
               onPointerCancel={(e) => up(e, true)}
               onLostPointerCapture={(e) => up(e, true)}
@@ -326,9 +442,9 @@ function Deck({ token, onUnauthorized }: { token: string; onUnauthorized: () => 
 }
 
 function Remote() {
-  const [token, setToken] = useState<string | null>(store.get);
+  const [token, setToken] = useState(() => store.get(TOKEN_KEY));
   const change = (t: string | null) => {
-    store.set(t);
+    store.set(TOKEN_KEY, t);
     setToken(t);
   };
   return token ? <Deck token={token} onUnauthorized={() => change(null)} /> : <PairForm onPaired={change} />;

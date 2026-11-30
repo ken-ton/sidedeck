@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { open as openFile, save as saveFile } from "@tauri-apps/plugin-dialog";
 import { api, AudioDevice, DeckStatus, NowPlaying, PluginButtonState, States, UpdateInfo, WindowApp } from "./api";
-import { Action, Automation, canToggle, exportPage, importPage, parsePageFile, formatInfo, HISTORY_SECONDS, showsGraph, Stats, STATS_INFO, STATS_SERIES,cloneButton, CONFIRM_SYSTEM, dropUnknownActions, midiFeedback, midiKey, midiMessage, formatDuration, DeckButton, DeckData, defaultDeck, firstEmptySlot, fits, cellsOf, misplacedButtons, occupancy, sizeOf, Page, pruneOrphanFolders, runsInBackend, shortcutEntries, shortcutUser, SYSTEM_LABELS, TOGGLE_SHORTCUT_ID, toggledFace, uid } from "./deck";
+import { Action, Automation, pageForApp, canToggle, exportPage, importPage, parsePageFile, formatInfo, HISTORY_SECONDS, showsGraph, Stats, STATS_INFO, STATS_SERIES,cloneButton, CONFIRM_SYSTEM, dropUnknownActions, midiFeedback, midiKey, midiMessage, formatDuration, DeckButton, DeckData, defaultDeck, firstEmptySlot, fits, cellsOf, misplacedButtons, occupancy, sizeOf, Page, pruneOrphanFolders, runsInBackend, shortcutEntries, shortcutUser, SYSTEM_LABELS, TOGGLE_SHORTCUT_ID, toggledFace, uid } from "./deck";
 import ButtonEditor from "./ButtonEditor";
 import ButtonFace from "./ButtonFace";
 import StatsGraph, { SERIES_COLORS } from "./StatsGraph";
@@ -14,7 +14,7 @@ import SystemPanel from "./SystemPanel";
 import CalendarPanel from "./Calendar";
 import { onSoundsChange, playSound, stopSounds } from "./sound";
 import { obs, ObsState } from "./obs";
-import { HISTORY_KEY, remoteLayout, remoteUnsupported, type RemoteButtonState, type RemoteInput, type RemotePatch } from "./remoteProtocol";
+import { AUTO_PAGE_KEY, HISTORY_KEY, remoteLayout, remoteUnsupported, type RemoteButtonState, type RemoteInput, type RemotePatch } from "./remoteProtocol";
 
 const HOLD_MS = 500;
 const REPEAT_DELAY_MS = 400;
@@ -222,7 +222,7 @@ export default function App() {
   const onRemoteInput = useRef<(e: RemoteInput) => void>(() => {});
   const publishRemote = useRef<() => void>(() => {});
   /** 端末に送り済みの内容 */
-  const remoteSent = useRef<{ deck: DeckData | null; buttons: Map<string, string>; history: Stats[] | null }>({ deck: null, buttons: new Map(), history: null });
+  const remoteSent = useRef<{ deck: DeckData | null; buttons: Map<string, string>; history: Stats[] | null; autoPage: string | null | undefined }>({ deck: null, buttons: new Map(), history: null, autoPage: undefined });
   const remoteBusy = useRef(false);
   const [timers, setTimers] = useState<Record<string, TimerState>>({});
   const timersRef = useRef(timers);
@@ -345,7 +345,7 @@ export default function App() {
     const load = () =>
       api.remoteInfo().then(({ clients }) => {
         // 新しい端末には全体を送る
-        if (clients.some((c) => !known.includes(c))) remoteSent.current = { deck: null, buttons: new Map(), history: null };
+        if (clients.some((c) => !known.includes(c))) remoteSent.current = { deck: null, buttons: new Map(), history: null, autoPage: undefined };
         known = clients;
         setRemoteClients(clients);
       });
@@ -568,7 +568,7 @@ export default function App() {
     if (!deck || !foreground || editing || deck.autoSwitch === false) return;
     const current = stack.length ? stack : roots[0] ? [roots[0].id] : [];
     const currentId = current[current.length - 1];
-    const target = deck.pages.find((p) => !p.folder && p.apps?.includes(foreground.name));
+    const target = pageForApp(deck.pages, foreground.name);
     const auto = autoSwitched.current;
     if (target) {
       if (target.id === currentId) return;
@@ -1081,6 +1081,11 @@ export default function App() {
       sent.history = statsHistory;
       patch[HISTORY_KEY] = statsHistory;
     }
+    const autoPage = (foreground && pageForApp(deck.pages, foreground.name)?.id) ?? null;
+    if (sent.autoPage !== autoPage) {
+      sent.autoPage = autoPage;
+      patch[AUTO_PAGE_KEY] = autoPage;
+    }
     const layout = sent.deck === deck ? null : remoteLayout(deck);
     sent.deck = deck;
     if (!layout && !Object.keys(patch).length) return;
@@ -1088,7 +1093,7 @@ export default function App() {
     api
       .remotePublish(layout, patch)
       .catch(() => {
-        remoteSent.current = { deck: null, buttons: new Map(), history: null };
+        remoteSent.current = { deck: null, buttons: new Map(), history: null, autoPage: undefined };
       })
       .finally(() => {
         remoteBusy.current = false;

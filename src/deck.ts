@@ -286,6 +286,9 @@ export type Page = {
   apps?: string[];
 };
 
+/** 前面のアプリに合わせて表示するページ */
+export const pageForApp = (pages: Page[], app: string) => pages.find((p) => !p.folder && p.apps?.includes(app));
+
 export type DeckData = {
   version: 1;
   columns: number;

@@ -43,3 +43,6 @@ body {
 .remote-error {
   color: var(--danger);
 }
+.app.remote .tabs {
+  flex: 1;
+}
