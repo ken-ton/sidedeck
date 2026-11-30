@@ -58,11 +58,17 @@ thread_local! {
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
 static THREAD: Mutex<Option<u32>> = Mutex::new(None);
 
-/// 0xF0 以降は、日本語キーボードの英数キーなどが押されたままに見えることがあるので調べない
+/// 日本語キーボードの英数・かな・半角/全角などは、離しても押されたままに見えることがある（VK 0x14〜0x1A と 0xF0 以降）
+fn may_look_stuck(vk: i32) -> bool {
+    matches!(vk, 0x14..=0x1A | 0xF0..)
+}
+
+fn others_held(held: impl Fn(i32) -> bool) -> bool {
+    (1..0xFF).any(|vk| vk != VK_RCONTROL.0 as i32 && vk != VK_CONTROL.0 as i32 && !may_look_stuck(vk) && held(vk))
+}
+
 fn nothing_else_held() -> bool {
-    (1..0xE8)
-        .filter(|vk| *vk != VK_RCONTROL.0 as i32 && *vk != VK_CONTROL.0 as i32)
-        .all(|vk| unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 == 0)
+    !others_held(|vk| unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0)
 }
 
 /// マウスの監視は全体の動きを重くしうるので、判定している間だけにする
@@ -198,6 +204,16 @@ mod tests {
 
         t.key(true, true, u32::MAX - 10, yes);
         assert!(t.key(true, false, 50, yes), "時刻の桁あふれ");
+    }
+
+    #[test]
+    fn ignores_keys_that_look_stuck() {
+        // 英数キーを押した後の状態（CapsLock と 0xF0 が押されたままに見える）
+        assert!(!others_held(|vk| [0x14, 0xF0, 0x11, 0xA3].contains(&vk)));
+        assert!(!others_held(|vk| vk == 0x19 || vk == 0xF3), "半角/全角");
+        for vk in [0x01, 0x10, 0x12, 0x1B, 0x41, 0x5B, 0x70, 0xA2] {
+            assert!(others_held(|k| k == vk), "{vk:#x}");
+        }
     }
 
     /// 実際にキーを送るので、手動で実行する: cargo test ctrltap -- --ignored
