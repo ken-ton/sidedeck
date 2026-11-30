@@ -14,6 +14,7 @@ mod macros;
 mod midi;
 mod nowplaying;
 mod plugins;
+mod remote;
 mod shortcuts;
 mod stats;
 mod stt;
@@ -838,6 +839,7 @@ pub fn run() {
             }
 
             plugins::init(app.handle(), config_dir.join("plugins"));
+            remote::init(app.handle());
 
             build_tray(app)?;
             spawn_monitor_watcher(app.handle().clone());
@@ -925,6 +927,13 @@ pub fn run() {
             set_mode,
             list_power_plans,
             set_power_plan,
+            remote::remote_info,
+            remote::remote_set_enabled,
+            remote::remote_start_pairing,
+            remote::remote_cancel_pairing,
+            remote::remote_revoke,
+            remote::remote_publish,
+            remote::remote_toast,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

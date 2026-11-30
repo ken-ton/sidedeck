@@ -1,0 +1,45 @@
+body {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  overscroll-behavior: none;
+}
+.app.remote {
+  height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.app.remote .grid {
+  gap: 8px;
+  padding: 10px;
+}
+.app.remote .grid.flow {
+  grid-auto-flow: dense;
+  align-content: start;
+  overflow-y: auto;
+}
+.app.remote .tool {
+  flex-shrink: 0;
+}
+.app.remote.offline .grid,
+.key.unavailable {
+  opacity: 0.45;
+}
+.remote-status,
+.remote-pair {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  height: 100%;
+  max-width: 420px;
+  margin: 0 auto;
+  padding: 24px;
+  text-align: center;
+}
+.remote-pair input {
+  text-align: center;
+  font-size: 24px;
+}
+.remote-error {
+  color: var(--danger);
+}

@@ -331,6 +331,13 @@ export default function ButtonEditor({ initial, isNew, deck, onSave, onDelete, o
           <p className="hint">どのアプリを使っているときでも、このキーでボタンを実行できます。</p>
         </section>
 
+        <section>
+          <label className="switch-row">
+            <span>スマホやタブレットからは実行しない</span>
+            <input type="checkbox" className="switch" checked={!!b.noRemote} onChange={(e) => setB({ ...b, noRemote: e.target.checked || undefined })} />
+          </label>
+        </section>
+
         <div className="sheet-actions">
           {!isNew && (
             <>

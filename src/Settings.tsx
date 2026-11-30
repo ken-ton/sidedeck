@@ -9,6 +9,7 @@ import ObsSection from "./ObsSection";
 import AutomationsSection from "./AutomationsSection";
 import AssistantSection from "./AssistantSection";
 import MidiSection from "./MidiSection";
+import RemoteSection from "./RemoteSection";
 
 type Props = {
   deck: DeckData;
@@ -228,6 +229,8 @@ export default function Settings({ deck, status, onDeckChange, toggleShortcutErr
             タッチ画面のセットアップを開く
           </button>
         </section>
+
+        <RemoteSection onError={onError} />
 
         <AutomationsSection deck={deck} onDeckChange={onDeckChange} onError={onError} />
 

@@ -100,6 +100,8 @@ export type DeckButton = {
   graph?: boolean;
   /** 未指定は 1×1。slot は左上のマス */
   size?: ButtonSize;
+  /** スマホやタブレットからは実行させない */
+  noRemote?: boolean;
 };
 
 export type ButtonSize = "1x1" | "2x1" | "1x2" | "2x2";

@@ -14,6 +14,7 @@ import SystemPanel from "./SystemPanel";
 import CalendarPanel from "./Calendar";
 import { onSoundsChange, playSound, stopSounds } from "./sound";
 import { obs, ObsState } from "./obs";
+import { HISTORY_KEY, remoteLayout, remoteUnsupported, type RemoteButtonState, type RemoteInput, type RemotePatch } from "./remoteProtocol";
 
 const HOLD_MS = 500;
 const REPEAT_DELAY_MS = 400;
@@ -215,6 +216,14 @@ export default function App() {
   const draggedAt = useRef(0);
   const gridRef = useRef<HTMLElement | null>(null);
   const [pressed, setPressed] = useState<string | null>(null);
+  const [remoteClients, setRemoteClients] = useState<number[]>([]);
+  /** 端末が押しているボタン（`端末:ボタン` → 押下） */
+  const remotePresses = useRef(new Map<string, { button: DeckButton; press: Press }>());
+  const onRemoteInput = useRef<(e: RemoteInput) => void>(() => {});
+  const publishRemote = useRef<() => void>(() => {});
+  /** 端末に送り済みの内容 */
+  const remoteSent = useRef<{ deck: DeckData | null; buttons: Map<string, string>; history: Stats[] | null }>({ deck: null, buttons: new Map(), history: null });
+  const remoteBusy = useRef(false);
   const [timers, setTimers] = useState<Record<string, TimerState>>({});
   const timersRef = useRef(timers);
   timersRef.current = timers;
@@ -330,6 +339,21 @@ export default function App() {
     ];
     return () => un.forEach((p) => p.then((f) => f()));
   }, [showToast]);
+
+  useEffect(() => {
+    let known: number[] = [];
+    const load = () =>
+      api.remoteInfo().then(({ clients }) => {
+        // 新しい端末には全体を送る
+        if (clients.some((c) => !known.includes(c))) remoteSent.current = { deck: null, buttons: new Map(), history: null };
+        known = clients;
+        setRemoteClients(clients);
+      });
+    void load();
+    const un = [listen("remote-changed", load), listen<RemoteInput>("remote-input", (e) => onRemoteInput.current(e.payload))];
+    return () => un.forEach((p) => p.then((f) => f()));
+  }, []);
+  useEffect(() => publishRemote.current());
 
   const refreshStates = useCallback(() => api.getStates().then(setStates).catch(() => {}), []);
   const [nowPlaying, setNowPlaying] = useState<NowPlaying | null>(null);
@@ -505,7 +529,8 @@ export default function App() {
     return () => clearInterval(t);
   }, [hasTimeTrigger, fire]);
 
-  const infos = new Set(page?.buttons.map((b) => b.info).filter(Boolean));
+  const infoButtons = remoteClients.length ? deck?.pages.flatMap((p) => p.buttons) : page?.buttons;
+  const infos = new Set(infoButtons?.map((b) => b.info).filter(Boolean));
   const needsClock = infos.size > 0;
   // グラフが途切れないよう、ほかのページにグラフのボタンがあれば表示していなくても取り続ける
   const needsStats = STATS_INFO.some((k) => infos.has(k)) || !!deck?.pages.some((p) => p.buttons.some(showsGraph));
@@ -565,8 +590,12 @@ export default function App() {
   const updatePage = (pageId: string, fn: (p: Page) => Page, extra: (d: DeckData) => DeckData = (d) => d) =>
     commit(extra({ ...deck, pages: deck.pages.map((p) => (p.id === pageId ? fn(p) : p)) }));
 
+  /** origin は操作した端末。PC の画面での操作なら undefined */
+  const notify = (msg: string, origin?: number) => (origin === undefined ? showToast(msg) : void api.remoteToast(origin, msg).catch(() => {}));
+
   /** `runId` はマクロの実行・停止やプラグインの識別に使う。長押しの操作はボタンとは別の id で動かす */
-  const run = async (b: DeckButton, a: Action = b.action, runId = b.id, quiet = false) => {
+  const run = async (b: DeckButton, a: Action = b.action, runId = b.id, quiet = false, origin?: number) => {
+    if (origin !== undefined && remoteUnsupported(a)) return notify("この操作は PC で使ってください", origin);
     if (a.type === "now_playing") {
       a = { type: "media", command: "play_pause" };
       window.setTimeout(() => api.getNowPlaying().then(setNowPlaying).catch(() => {}), 300);
@@ -585,7 +614,7 @@ export default function App() {
         window.setTimeout(() => void api.midiSend(a.port, midiMessage(a, false)).catch(() => {}), 100);
         return true;
       } catch (e) {
-        if (!quiet) showToast(String(e));
+        if (!quiet) notify(String(e), origin);
         return false;
       }
     }
@@ -604,16 +633,18 @@ export default function App() {
       } catch (e) {
         setFlash({ id: b.id, ok: false });
         window.setTimeout(() => setFlash(null), 350);
-        showToast(String(e));
+        notify(String(e), origin);
         return false;
       }
     }
     const confirmLabel = a.type === "system" && CONFIRM_SYSTEM.includes(a.command) ? SYSTEM_LABELS[a.command] : a.type === "obs" && a.command === "stream" ? (obsState.streaming ? "配信を終了" : "配信を開始") : null;
     if (confirmLabel) {
+      // 別の端末や PC での 1 回目のタップでは、確認したことにしない
+      const confirmId = `${origin ?? ""}:${runId}`;
       const c = confirming.current;
-      if (!c || c.id !== runId || Date.now() - c.at > CONFIRM_MS) {
-        confirming.current = { id: runId, at: Date.now() };
-        showToast(`もう一度タップすると${confirmLabel}します`);
+      if (!c || c.id !== confirmId || Date.now() - c.at > CONFIRM_MS) {
+        confirming.current = { id: confirmId, at: Date.now() };
+        notify(`もう一度タップすると${confirmLabel}します`, origin);
         return false;
       }
       confirming.current = null;
@@ -625,7 +656,7 @@ export default function App() {
         return true;
       } catch (e) {
         setFlash({ id: b.id, ok: false });
-        showToast(e instanceof Error ? e.message : String(e));
+        notify(e instanceof Error ? e.message : String(e), origin);
         return false;
       } finally {
         window.setTimeout(() => setFlash(null), 350);
@@ -636,11 +667,11 @@ export default function App() {
     try {
       const msg = await api.runAction(a, runId);
       setFlash({ id: b.id, ok: true });
-      if (msg && !quiet) showToast(msg);
+      if (msg && !quiet) notify(msg, origin);
     } catch (e) {
       ok = false;
       setFlash({ id: b.id, ok: false });
-      showToast(String(e));
+      notify(String(e), origin);
     }
     window.setTimeout(() => setFlash(null), 350);
     window.setTimeout(refreshStates, 300);
@@ -715,10 +746,10 @@ export default function App() {
   const isOn = (b: DeckButton) => !!b.toggle && canToggle(b.action) && toggled.has(b.id);
 
   /** トグルボタンは、操作に成功したときだけオンとオフを切り替える */
-  const tap = async (b: DeckButton) => {
-    if (!b.toggle || !canToggle(b.action)) return void run(b);
+  const tap = async (b: DeckButton, origin?: number) => {
+    if (!b.toggle || !canToggle(b.action)) return void run(b, b.action, b.id, false, origin);
     const on = toggled.has(b.id);
-    const ok = await run(b, on ? b.toggle.action : b.action, on ? `${b.id}:toggle` : b.id);
+    const ok = await run(b, on ? b.toggle.action : b.action, on ? `${b.id}:toggle` : b.id, false, origin);
     if (!ok) return;
     setToggled((prev) => {
       const next = new Set(prev);
@@ -832,42 +863,72 @@ export default function App() {
     }
     if (!editing && momentary(b) && !press.current) {
       e.currentTarget.setPointerCapture(e.pointerId);
-      const p: Press = { id: b.id, timers: [], intervals: [], fired: true };
-      press.current = p;
+      press.current = beginPress(b);
       setPressed(b.id);
-      const a = b.action;
-      if (a.type === "midi") {
-        api.midiSend(a.port, midiMessage(a, true)).catch((err) => showToast(String(err)));
-        p.release = () => void api.midiSend(a.port, midiMessage(a, false)).catch(() => {});
-      } else if (a.type === "plugin") {
-        run(b);
-        p.release = () => void api.pluginKeyUp(a.pluginId, a.actionId, b.id, a.settings).catch(() => {});
-      }
       return;
     }
-    const hold = b.hold;
-    if (editing || !hold || press.current) return;
+    if (editing || !b.hold || press.current) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    const p: Press = { id: b.id, timers: [], intervals: [], fired: false };
-    press.current = p;
+    press.current = beginPress(b);
     setPressed(b.id);
-    if (hold.type === "repeat") {
+  };
+
+  /** 押した瞬間の動作を始める。終えるときは stopPress */
+  const beginPress = (b: DeckButton, origin?: number): Press => {
+    const p: Press = { id: b.id, timers: [], intervals: [], fired: false };
+    const a = b.action;
+    const hold = b.hold;
+    if (momentary(b)) {
       p.fired = true;
-      run(b);
-      p.timers.push(window.setTimeout(() => p.intervals.push(window.setInterval(() => run(b, b.action, b.id, true), hold.intervalMs)), REPEAT_DELAY_MS));
-    } else if (hold.type === "press" && b.action.type === "hotkey") {
-      const keys = b.action.keys;
+      if (a.type === "midi") {
+        api.midiSend(a.port, midiMessage(a, true)).catch((err) => notify(String(err), origin));
+        p.release = () => void api.midiSend(a.port, midiMessage(a, false)).catch(() => {});
+      } else if (a.type === "plugin") {
+        run(b, a, b.id, false, origin);
+        p.release = () => void api.pluginKeyUp(a.pluginId, a.actionId, b.id, a.settings).catch(() => {});
+      }
+    } else if (hold?.type === "repeat") {
       p.fired = true;
-      api.pressKeys(keys).catch((err) => showToast(String(err)));
+      run(b, a, b.id, false, origin);
+      p.timers.push(window.setTimeout(() => p.intervals.push(window.setInterval(() => run(b, a, b.id, true, origin), hold.intervalMs)), REPEAT_DELAY_MS));
+    } else if (hold?.type === "press" && a.type === "hotkey") {
+      const keys = a.keys;
+      p.fired = true;
+      api.pressKeys(keys).catch((err) => notify(String(err), origin));
       p.release = () => void api.releaseKeys(keys).catch(() => {});
-    } else if (hold.type === "action") {
+    } else if (hold?.type === "action") {
       p.timers.push(
         window.setTimeout(() => {
           p.fired = true;
-          run(b, hold.action, `${b.id}:hold`);
+          run(b, hold.action, `${b.id}:hold`, false, origin);
         }, HOLD_MS),
       );
     }
+    return p;
+  };
+
+  onRemoteInput.current = ({ client, type, id }) => {
+    const presses = remotePresses.current;
+    if (type === "gone") {
+      for (const [key, { press: p }] of [...presses]) {
+        if (!key.startsWith(`${client}:`)) continue;
+        presses.delete(key);
+        stopPress(p);
+      }
+      return;
+    }
+    const key = `${client}:${id}`;
+    if (type === "down") {
+      const b = deck.pages.flatMap((p) => p.buttons).find((x) => x.id === id);
+      if (!b || b.noRemote || b.action.type === "page" || remoteUnsupported(b.action) || presses.has(key)) return;
+      presses.set(key, { button: b, press: beginPress(b, client) });
+      return;
+    }
+    const held = presses.get(key);
+    if (!held) return;
+    presses.delete(key);
+    stopPress(held.press);
+    if (!held.press.fired && type === "up") void tap(held.button, client);
   };
 
   /** `cancelled` なら、まだ何も実行していなくてもタップとして扱わない */
@@ -950,9 +1011,9 @@ export default function App() {
 
   /** 名前もアイコンもないボタンは、表示する値を名前の位置に大きく出す */
   const infoAsTitle = (b: DeckButton) => !!b.info && !b.label && !b.icon;
-  const subFor = (b: DeckButton) => {
+  const subFor = (b: DeckButton, remote = false) => {
     const a = b.action;
-    if (editing && shortcutErrors[b.id]) return "⚠ ショートカット";
+    if (editing && !remote && shortcutErrors[b.id]) return "⚠ ショートカット";
     if (b.info && !infoAsTitle(b)) return formatInfo(b.info, clock, stats);
     const ps = a.type === "plugin" ? pluginStates[b.id] : undefined;
     if (ps?.sub) return ps.sub;
@@ -974,7 +1035,7 @@ export default function App() {
     if (b.action.type === "plugin") return pluginStates[b.id];
     if (b.action.type === "now_playing" && nowPlaying) return { title: nowPlaying.title, icon: nowPlaying.thumbnail };
   };
-  const classFor = (b: DeckButton) => {
+  const classFor = (b: DeckButton, remote = false) => {
     const a = b.action;
     const c = ["key"];
     if (a.type === "mic_mute" && states.micMuted) c.push("alert");
@@ -985,8 +1046,8 @@ export default function App() {
     }
     if (a.type === "audio_device" && a.deviceIds.length === 1 && a.deviceIds[0] === states.defaultOutput) c.push("active");
     if (flash?.id === b.id) c.push(flash.ok ? "fired" : "failed");
-    if (moving === b.id) c.push("moving");
-    if (pressed === b.id) c.push("pressed");
+    if (!remote && moving === b.id) c.push("moving");
+    if (!remote && pressed === b.id) c.push("pressed");
     if (isOn(b)) c.push("active");
     if (runningMacros.has(b.id)) c.push("running");
     if (a.type === "timer" && timers[b.id]?.startedAt != null) c.push("running");
@@ -997,6 +1058,42 @@ export default function App() {
     if (ps?.state === "active") c.push("active");
     if (ps?.state === "alert") c.push("alert");
     return c.join(" ");
+  };
+
+  const remoteState = (b: DeckButton): RemoteButtonState => {
+    const o = overrideFor(b);
+    return { cls: classFor(b, true), on: isOn(b), sub: subFor(b, true), title: o?.title, icon: o?.icon, table: !!b.info && infoAsTitle(b) };
+  };
+
+  // 送信の順番が入れ替わらないよう 1 つずつ送り、送っている間の変化はまとめて次に送る
+  publishRemote.current = () => {
+    if (!remoteClients.length || remoteBusy.current) return;
+    const sent = remoteSent.current;
+    const patch: RemotePatch = {};
+    for (const b of deck.pages.flatMap((p) => p.buttons)) {
+      const s = remoteState(b);
+      const json = JSON.stringify(s);
+      if (sent.buttons.get(b.id) === json) continue;
+      sent.buttons.set(b.id, json);
+      patch[b.id] = s;
+    }
+    if (sent.history !== statsHistory && deck.pages.some((p) => p.buttons.some(showsGraph))) {
+      sent.history = statsHistory;
+      patch[HISTORY_KEY] = statsHistory;
+    }
+    const layout = sent.deck === deck ? null : remoteLayout(deck);
+    sent.deck = deck;
+    if (!layout && !Object.keys(patch).length) return;
+    remoteBusy.current = true;
+    api
+      .remotePublish(layout, patch)
+      .catch(() => {
+        remoteSent.current = { deck: null, buttons: new Map(), history: null };
+      })
+      .finally(() => {
+        remoteBusy.current = false;
+        publishRemote.current();
+      });
   };
 
   const slots = deck.columns * deck.rows;

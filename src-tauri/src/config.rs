@@ -14,6 +14,7 @@ pub struct Config {
     pub show_in_taskbar: bool,
     /// 構造はフロントエンドが管理する。
     pub deck: Option<serde_json::Value>,
+    pub remote: crate::remote::RemoteConfig,
     /// 旧バージョン（プライマリを切り替えていた頃）の画面配置。
     /// 残っていれば起動時に復元して消す。
     pub saved_layout: Option<Vec<MonitorInfo>>,

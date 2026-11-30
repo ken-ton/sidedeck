@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { RemoteLayout, RemotePatch } from "./remoteProtocol";
 import type { Action, DeckData, MacroStep, Stats } from "./deck";
 
 export type MicInput = { name: string; level: number };
@@ -54,6 +55,15 @@ export type PluginInfo = {
   actions: PluginActionDef[];
 };
 export type PluginButtonState = { context: string; title?: string | null; icon?: string | null; sub?: string | null; state?: "normal" | "active" | "alert" | null };
+export type RemoteInfo = {
+  enabled: boolean;
+  error: string | null;
+  /** IP アドレスとポート。先頭が既定の経路 */
+  addresses: string[];
+  devices: { id: string; name: string; connected: boolean }[];
+  clients: number[];
+};
+export type PairingInfo = { code: string; qr: string; seconds: number };
 export type PowerPlan = { id: string; name: string; active: boolean };
 
 export const api = {
@@ -140,6 +150,13 @@ export const api = {
   listModes: () => invoke<{ current: DisplayMode; modes: DisplayMode[] }>("list_modes"),
   setMode: (mode: DisplayMode) => invoke<void>("set_mode", { mode }),
   listPowerPlans: () => invoke<PowerPlan[]>("list_power_plans"),
+  remoteInfo: () => invoke<RemoteInfo>("remote_info"),
+  remoteSetEnabled: (enabled: boolean) => invoke<void>("remote_set_enabled", { enabled }),
+  remoteStartPairing: (address: string) => invoke<PairingInfo>("remote_start_pairing", { address }),
+  remoteCancelPairing: () => invoke<void>("remote_cancel_pairing"),
+  remoteRevoke: (id: string) => invoke<void>("remote_revoke", { id }),
+  remotePublish: (layout: RemoteLayout | null, patch: RemotePatch) => invoke<void>("remote_publish", { layout, patch }),
+  remoteToast: (client: number, message: string) => invoke<void>("remote_toast", { client, message }),
   setPowerPlan: (id: string) => invoke<void>("set_power_plan", { id }),
 };
 
