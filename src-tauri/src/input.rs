@@ -114,18 +114,54 @@ fn resolve(keys: &[String]) -> Result<Vec<(VIRTUAL_KEY, bool)>, String> {
         .collect()
 }
 
+#[derive(Default)]
+struct Held {
+    keys: Vec<(VIRTUAL_KEY, bool)>,
+    closing: bool,
+}
+
+/// SideDeck が押しているキー。送信の間もロックし、release_all の後にマクロなどが押し直さないようにする
+static HELD: LazyLock<Mutex<Held>> = LazyLock::new(Default::default);
+
 pub fn key_down(keys: &[String]) -> Result<(), String> {
-    let inputs: Vec<_> = resolve(keys)?.iter().map(|&(vk, m)| key_input(vk, m, false)).collect();
+    let keys = resolve(keys)?;
+    let mut held = HELD.lock().unwrap();
+    if held.closing {
+        return Err("SideDeck を終了しています".into());
+    }
+    let inputs: Vec<_> = keys.iter().map(|&(vk, m)| key_input(vk, m, false)).collect();
+    for k in keys {
+        if !held.keys.contains(&k) {
+            held.keys.push(k);
+        }
+    }
     send(&inputs)
 }
 
 pub fn key_up(keys: &[String]) -> Result<(), String> {
-    let inputs: Vec<_> = resolve(keys)?.iter().rev().map(|&(vk, m)| key_input(vk, m, true)).collect();
+    let keys = resolve(keys)?;
+    let mut held = HELD.lock().unwrap();
+    held.keys.retain(|k| !keys.contains(k));
+    let inputs: Vec<_> = keys.iter().rev().map(|&(vk, m)| key_input(vk, m, true)).collect();
     send(&inputs)
 }
 
+/// 終了するとき、押したままのキーをすべて離す。以後は押せない
+pub fn release_all() {
+    let mut held = HELD.lock().unwrap();
+    held.closing = true;
+    let inputs: Vec<_> = held.keys.drain(..).rev().map(|(vk, m)| key_input(vk, m, true)).collect();
+    if !inputs.is_empty() {
+        let _ = send(&inputs);
+    }
+}
+
 pub fn send_keys(keys: &[String]) -> Result<(), String> {
-    key_down(keys)?;
+    if let Err(e) = key_down(keys) {
+        // 一部だけ送れていることがある
+        let _ = key_up(keys);
+        return Err(e);
+    }
     // ゲームはフレーム単位で入力を読むので、押している時間を少し取る
     std::thread::sleep(Duration::from_millis(40));
     key_up(keys)
@@ -264,4 +300,28 @@ pub fn set_noactivate(win: &tauri::WebviewWindow, on: bool) {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 実際にキー（F24）を送るので、手動で実行する: cargo test releases_held_keys -- --ignored
+    #[test]
+    #[ignore]
+    fn releases_held_keys() {
+        let down = || {
+            std::thread::sleep(Duration::from_millis(50));
+            let state = unsafe { GetAsyncKeyState(VK_F24.0 as i32) };
+            state as u16 & 0x8000 != 0
+        };
+        let keys = ["f24".to_string()];
+        key_down(&keys).unwrap();
+        let before = down();
+        release_all();
+        let after = down();
+        let again = key_down(&keys);
+        let _ = key_up(&keys);
+        assert!(before && !after && again.is_err());
+    }
 }

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import AutomationEditor from "./AutomationEditor";
-import { ACTION_LABELS, Automation, DeckData, describeTrigger, uid } from "./deck";
+import { ACTION_LABELS, Automation, DeckData, describeTrigger, needsConfirm, uid } from "./deck";
 
 export default function AutomationsSection({ deck, onDeckChange, onError }: { deck: DeckData; onDeckChange: (d: DeckData) => void; onError: (msg: string) => void }) {
   const list = deck.automations ?? [];
@@ -21,6 +21,7 @@ export default function AutomationsSection({ deck, onDeckChange, onError }: { de
                 <small>
                   {describeTrigger(a.trigger)} → {ACTION_LABELS[a.action.type]}
                 </small>
+                {needsConfirm(a.action) && <small className="hint warn">⚠ この操作は自動化では使えません</small>}
               </button>
               <input
                 type="checkbox"

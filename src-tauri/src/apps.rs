@@ -48,12 +48,27 @@ pub fn list() -> Vec<StartApp> {
     apps
 }
 
+pub fn is_app_target(target: &str) -> bool {
+    target.len() > PREFIX.len() && target.get(..PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
+}
+
 pub fn launch(target: &str) -> Result<(), String> {
     Command::new("explorer.exe").arg(target).spawn().map(|_| ()).map_err(|e| format!("起動できませんでした: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recognizes_app_targets() {
+        use super::is_app_target;
+        assert!(is_app_target(r"shell:AppsFolder\Microsoft.X!App"));
+        assert!(is_app_target(r"SHELL:appsfolder\X"));
+        assert!(!is_app_target(r"shell:AppsFolder\"));
+        // 17 バイト目が文字の途中になるパス
+        assert!(!is_app_target(r"D:\ゲーム\起動ツール.exe"));
+        assert!(!is_app_target(r"C:\Users\guest\デスクトップ\a.lnk"));
+    }
+
     #[test]
     #[ignore]
     fn lists_start_apps() {

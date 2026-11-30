@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, AppVolume, throttle } from "./api";
+import { api, once, AppVolume, throttle } from "./api";
 
 const icons = new Map<string, Promise<string | null>>();
 const iconFor = (path: string) => {
@@ -23,14 +23,15 @@ export default function AppVolumes() {
   const senders = useRef(new Map<string, (v: number) => void>());
 
   useEffect(() => {
-    const load = () =>
+    const load = once(() =>
       api
         .listAppVolumes()
         .then((list) => {
           const now = Date.now();
           setApps((prev) => list.map((a) => (now - (touched.current.get(a.key) ?? 0) < 1500 ? (prev?.find((p) => p.key === a.key) ?? a) : a)));
         })
-        .catch(() => setApps([]));
+        .catch(() => setApps([])),
+    );
     load();
     const t = setInterval(load, 3000);
     return () => clearInterval(t);

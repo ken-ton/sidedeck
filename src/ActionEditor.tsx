@@ -6,7 +6,6 @@ import {
   ACTION_GROUPS,
   ACTION_LABELS,
   ActionType,
-  CONFIRM_SYSTEM,
   emptyAction,
   formatKeys,
   keyFromCode,
@@ -21,6 +20,7 @@ import {
   SOUND_RETAP_LABELS,
   SoundRetap,
   SYSTEM_LABELS,
+  needsConfirm,
   SystemCommand,
   TIMER_PRESETS,
 } from "./deck";
@@ -59,7 +59,7 @@ export function validateAction(a: Action): string | null {
   return null;
 }
 
-function ObsFields({ action, onChange }: { action: Extract<Action, { type: "obs" }>; onChange: (a: Action) => void }) {
+function ObsFields({ action, noConfirm, onChange }: { action: Extract<Action, { type: "obs" }>; noConfirm: boolean; onChange: (a: Action) => void }) {
   const [names, setNames] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const kind = action.command === "scene" ? "scene" : action.command === "mute" ? "input" : null;
@@ -79,7 +79,7 @@ function ObsFields({ action, onChange }: { action: Extract<Action, { type: "obs"
   return (
     <>
       <div className="chips wrap">
-        {(Object.keys(OBS_LABELS) as ObsCommand[]).map((c) => (
+        {(Object.keys(OBS_LABELS) as ObsCommand[]).filter((c) => !noConfirm || !needsConfirm({ ...action, command: c })).map((c) => (
           <button key={c} className={action.command === c ? "on" : ""} onClick={() => onChange({ ...action, command: c })}>
             {OBS_LABELS[c]}
           </button>
@@ -103,7 +103,7 @@ function ObsFields({ action, onChange }: { action: Extract<Action, { type: "obs"
           {error && <p className="hint">OBS から一覧を取得できませんでした（{error}）。名前を直接入力することもできます。</p>}
         </>
       )}
-      {action.command === "stream" && <p className="hint">誤って押さないよう、3 秒以内にもう一度タップしたときに実行します。</p>}
+      {!noConfirm && needsConfirm(action) && <p className="hint">誤って押さないよう、3 秒以内にもう一度タップしたときに実行します。</p>}
       <p className="hint">設定の「OBS 連携」で接続先を設定してください。ボタンは録画中・配信中・選択中のシーンなどで色が変わります。</p>
     </>
   );
@@ -360,6 +360,8 @@ type Props = {
   folders: Page[];
   /** 選べないようにする操作の種類 */
   exclude?: ActionType[];
+  /** 確認が必要な操作を選ばせない */
+  noConfirm?: boolean;
   /** 「なし」を選べるようにする（表示だけのボタン用） */
   allowNone?: boolean;
   onPicked?: (target: string, label: string, iconSource: string) => void;
@@ -369,7 +371,7 @@ type Props = {
   onError: (msg: string) => void;
 };
 
-export default function ActionEditor({ action, onChange, folders, exclude = [], allowNone = false, onPicked, onUrlEntered, onSuggestLabel, onError }: Props) {
+export default function ActionEditor({ action, onChange, folders, exclude = [], noConfirm = false, allowNone = false, onPicked, onUrlEntered, onSuggestLabel, onError }: Props) {
   const changeType = (type: ActionType) => {
     if (type === action.type) return;
     onChange(type === "page" ? { type, pageId: folders[0]?.id ?? NEW_FOLDER } : emptyAction(type));
@@ -448,13 +450,13 @@ export default function ActionEditor({ action, onChange, folders, exclude = [], 
           {action.type === "system" && (
             <>
               <div className="chips wrap">
-                {(Object.keys(SYSTEM_LABELS) as SystemCommand[]).map((c) => (
+                {(Object.keys(SYSTEM_LABELS) as SystemCommand[]).filter((c) => !noConfirm || !needsConfirm({ type: "system", command: c })).map((c) => (
                   <button key={c} className={action.command === c ? "on" : ""} onClick={() => onChange({ type: "system", command: c })}>
                     {SYSTEM_LABELS[c]}
                   </button>
                 ))}
               </div>
-              {CONFIRM_SYSTEM.includes(action.command) && <p className="hint">誤って押さないよう、3 秒以内にもう一度タップしたときに実行します。</p>}
+              {!noConfirm && needsConfirm(action) && <p className="hint">誤って押さないよう、3 秒以内にもう一度タップしたときに実行します。</p>}
             </>
           )}
           {action.type === "timer" && (
@@ -510,7 +512,7 @@ export default function ActionEditor({ action, onChange, folders, exclude = [], 
               )}
             </>
           )}
-          {action.type === "obs" && <ObsFields action={action} onChange={onChange} />}
+          {action.type === "obs" && <ObsFields action={action} noConfirm={noConfirm} onChange={onChange} />}
           {action.type === "midi" && <MidiFields action={action} onChange={onChange} />}
           {action.type === "sound" && <SoundFields action={action} onChange={onChange} onSuggestLabel={onSuggestLabel} />}
           {action.type === "now_playing" && (

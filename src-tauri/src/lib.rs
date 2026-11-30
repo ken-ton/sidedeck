@@ -61,8 +61,8 @@ struct AppState {
 }
 
 impl AppState {
-    fn save(&self) {
-        self.config.lock().unwrap().save(&self.config_path);
+    fn save(&self) -> Result<(), String> {
+        self.config.lock().unwrap().save(&self.config_path)
     }
 
     fn deck_monitor(&self) -> Result<MonitorInfo, String> {
@@ -196,6 +196,12 @@ fn restore_gamma(app: &AppHandle) {
     }
 }
 
+/// Windows に残ってしまうもの（減光と、押したままのキー）を元に戻す
+fn cleanup(app: &AppHandle) {
+    restore_gamma(app);
+    input::release_all();
+}
+
 fn exit_deck(app: &AppHandle) -> Result<(), String> {
     restore_gamma(app);
     let st = app.state::<AppState>();
@@ -284,30 +290,34 @@ async fn get_config(app: AppHandle) -> ConfigView {
 }
 
 #[tauri::command]
-async fn set_show_in_taskbar(app: AppHandle, enabled: bool) {
+async fn set_show_in_taskbar(app: AppHandle, enabled: bool) -> CmdResult<()> {
     let st = app.state::<AppState>();
     st.config.lock().unwrap().show_in_taskbar = enabled;
-    st.save();
     sync_taskbar(&app);
+    st.save()
 }
 
 #[tauri::command]
-async fn set_deck_monitor(app: AppHandle, device_path: String, name: String) {
+async fn set_deck_monitor(app: AppHandle, device_path: String, name: String) -> CmdResult<()> {
     let st = app.state::<AppState>();
+    let changed = st.config.lock().unwrap().deck_monitor.as_deref() != Some(device_path.as_str());
+    if changed {
+        restore_gamma(&app);
+    }
     {
         let mut c = st.config.lock().unwrap();
         c.deck_monitor = Some(device_path);
         c.deck_monitor_name = Some(name);
     }
-    st.save();
     emit_status(&app);
+    st.save()
 }
 
 #[tauri::command]
-async fn set_auto_deck(app: AppHandle, enabled: bool) {
+async fn set_auto_deck(app: AppHandle, enabled: bool) -> CmdResult<()> {
     let st = app.state::<AppState>();
     st.config.lock().unwrap().auto_deck = enabled;
-    st.save();
+    st.save()
 }
 
 #[tauri::command]
@@ -360,10 +370,10 @@ async fn get_deck(app: AppHandle) -> Option<serde_json::Value> {
 }
 
 #[tauri::command]
-async fn save_deck(app: AppHandle, deck: serde_json::Value) {
+async fn save_deck(app: AppHandle, deck: serde_json::Value) -> CmdResult<()> {
     let st = app.state::<AppState>();
     st.config.lock().unwrap().deck = Some(deck);
-    st.save();
+    st.save()
 }
 
 #[tauri::command]
@@ -575,7 +585,7 @@ async fn check_update(app: AppHandle) -> CmdResult<Option<update::Update>> {
 
 #[tauri::command]
 fn quit_app(app: AppHandle) {
-    restore_gamma(&app);
+    cleanup(&app);
     app.exit(0);
 }
 
@@ -623,18 +633,18 @@ async fn get_stats() -> stats::Stats {
 }
 
 #[tauri::command]
-async fn get_now_playing() -> Option<nowplaying::NowPlaying> {
-    tauri::async_runtime::spawn_blocking(|| nowplaying::get().ok().flatten()).await.ok().flatten()
+async fn get_now_playing() -> CmdResult<Option<nowplaying::NowPlaying>> {
+    tauri::async_runtime::spawn_blocking(nowplaying::get).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn get_states() -> States {
-    States { mic_muted: audio::mic_muted(), default_output: audio::default_output_id() }
+async fn get_states() -> CmdResult<States> {
+    tauri::async_runtime::spawn_blocking(|| States { mic_muted: audio::mic_muted(), default_output: audio::default_output_id() }).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn list_audio_outputs() -> CmdResult<Vec<audio::AudioDevice>> {
-    audio::list_outputs()
+    tauri::async_runtime::spawn_blocking(audio::list_outputs).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -796,7 +806,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             }
             "open" => show_main(app),
             "quit" => {
-                restore_gamma(app);
+                cleanup(app);
                 app.exit(0);
             }
             _ => {}
@@ -819,14 +829,16 @@ pub fn run() {
         .setup(|app| {
             let config_dir = app.path().app_config_dir()?;
             let config_path = config_dir.join("config.json");
-            let (mut config, startup_warning) = Config::load(&config_path);
+            let (mut config, mut startup_warning) = Config::load(&config_path);
 
             // 旧バージョンが変更した画面配置が残っていたら元に戻す
             if let Some(layout) = config.saved_layout.take() {
                 if let Err(e) = display::restore_layout(&layout) {
                     eprintln!("画面配置の復元に失敗: {e}");
                 }
-                config.save(&config_path);
+                if let Err(e) = config.save(&config_path) {
+                    startup_warning.get_or_insert(e);
+                }
             }
 
             app.manage(AppState {
@@ -946,8 +958,13 @@ pub fn run() {
             remote::remote_publish,
             remote::remote_toast,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                cleanup(app);
+            }
+        });
 }
 
 #[cfg(test)]

@@ -396,6 +396,9 @@ export const OBS_EVENT_LABELS: Record<ObsEvent, string> = {
   stream_stop: "配信を終了したとき",
 };
 
+/** もう一度タップしたら実行する操作。人が確認できない自動化では使えない */
+export const needsConfirm = (a: Action) => (a.type === "system" && CONFIRM_SYSTEM.includes(a.command)) || (a.type === "obs" && a.command === "stream");
+
 /** ボタンがないと意味をなさない操作は、自動化では選べない */
 export const AUTOMATION_EXCLUDE: ActionType[] = ["page", "system_panel", "calendar","timer", "assistant"];
 

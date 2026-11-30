@@ -98,7 +98,7 @@ export default function Settings({ deck, status, onDeckChange, toggleShortcutErr
                       key={m.devicePath || m.gdiName}
                       className={`monitor ${selected ? "on" : ""}`}
                       onClick={async () => {
-                        await api.setDeckMonitor(m.devicePath, monitorLabel(m));
+                        await api.setDeckMonitor(m.devicePath, monitorLabel(m)).catch((e) => onError(String(e)));
                         reload();
                       }}
                     >
@@ -124,7 +124,7 @@ export default function Settings({ deck, status, onDeckChange, toggleShortcutErr
                   className="switch"
                   checked={config.autoDeck}
                   onChange={async (e) => {
-                    await api.setAutoDeck(e.target.checked);
+                    await api.setAutoDeck(e.target.checked).catch((err) => onError(String(err)));
                     reload();
                   }}
                 />
@@ -158,7 +158,7 @@ export default function Settings({ deck, status, onDeckChange, toggleShortcutErr
                   className="switch"
                   checked={config.showInTaskbar}
                   onChange={async (e) => {
-                    await api.setShowInTaskbar(e.target.checked);
+                    await api.setShowInTaskbar(e.target.checked).catch((err) => onError(String(err)));
                     reload();
                   }}
                 />

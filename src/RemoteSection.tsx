@@ -106,7 +106,7 @@ export default function RemoteSection({ onError }: { onError: (msg: string) => v
                 onClick={() => {
                   if (confirm !== d.id) return setConfirm(d.id);
                   setConfirm(null);
-                  void api.remoteRevoke(d.id);
+                  api.remoteRevoke(d.id).catch((e) => onError(String(e)));
                 }}
               >
                 {confirm === d.id ? "もう一度タップで解除" : "解除"}

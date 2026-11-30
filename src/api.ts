@@ -161,6 +161,16 @@ export const api = {
   setPowerPlan: (id: string) => invoke<void>("set_power_plan", { id }),
 };
 
+/** 応答が遅いときに問い合わせが溜まらないよう、前の呼び出しが終わるまで次を始めない */
+export function once(fn: () => Promise<unknown>) {
+  let busy = false;
+  return () => {
+    if (busy) return;
+    busy = true;
+    void fn().finally(() => (busy = false));
+  };
+}
+
 export function throttle<T extends unknown[]>(fn: (...a: T) => void, ms: number) {
   let last = 0;
   let timer: number | undefined;

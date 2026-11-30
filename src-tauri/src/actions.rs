@@ -92,7 +92,7 @@ pub(crate) fn launch(app: &tauri::AppHandle, target: &str, args: &str) -> Result
     if target.is_empty() {
         return Err("起動するものが設定されていません".into());
     }
-    if target.len() > crate::apps::PREFIX.len() && target[..crate::apps::PREFIX.len()].eq_ignore_ascii_case(crate::apps::PREFIX) {
+    if crate::apps::is_app_target(target) {
         return crate::apps::launch(target);
     }
     if target.contains("://") {

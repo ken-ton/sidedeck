@@ -9,7 +9,7 @@ SideDeck が起動し、ローカルの WebSocket で通信します。言語は
 %APPDATA%\com.kenton.sidedeck\plugins\<任意のフォルダ名>\
   manifest.json
   （プラグイン本体のファイル）
-  plugin.log      … SideDeck が書き込む（標準出力・標準エラー出力と log イベント）
+  plugin.log      … SideDeck が書き込む（標準出力・標準エラー出力と log イベント）。1 MB を超えると plugin.old.log に移す
 ```
 
 SideDeck の起動時、または設定画面の「プラグインを再読み込み」で読み込まれます。
@@ -68,7 +68,7 @@ SideDeck は、次の環境変数を付けてプロセスを起動します。
 ```
 
 プロセスが終了すると、SideDeck は 2 秒後に起動し直します（1 分間に 3 回まで）。
-SideDeck が終了すると、プラグインのプロセスも終了します（Job Object）。
+SideDeck が終了すると、プラグインのプロセスも終了します（Job Object）。再読み込みのときは、プラグインが起動したプロセスも終了します。
 
 ## SideDeck → プラグイン
 

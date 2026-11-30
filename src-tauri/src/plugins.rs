@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -23,6 +23,7 @@ use windows::Win32::System::JobObjects::*;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_RESTARTS: usize = 3;
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
+const MAX_LOG: u64 = 1024 * 1024;
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct Manifest {
@@ -56,6 +57,8 @@ struct Entry {
     error: Option<String>,
     tx: Option<mpsc::UnboundedSender<String>>,
     child: Option<Arc<Mutex<Child>>>,
+    /// 再読み込みのときに、プラグインが起動したプロセスまで終わらせるため
+    job: Option<OwnedHandle>,
     restarts: Vec<Instant>,
 }
 
@@ -115,6 +118,24 @@ fn create_job() -> isize {
     }
 }
 
+fn assign_own_job(child: &Child) -> Option<OwnedHandle> {
+    unsafe {
+        let job = CreateJobObjectW(None, windows::core::PCWSTR::null()).ok()?;
+        let owned = OwnedHandle::from_raw_handle(job.0 as _);
+        AssignProcessToJobObject(job, HANDLE(child.as_raw_handle() as _)).ok()?;
+        Some(owned)
+    }
+}
+
+fn terminate(child: &Mutex<Child>, job: Option<OwnedHandle>) {
+    if let Some(j) = job {
+        unsafe {
+            let _ = TerminateJobObject(HANDLE(j.as_raw_handle() as _), 1);
+        }
+    }
+    let _ = child.lock().unwrap().kill();
+}
+
 fn broken_manifest(id: String) -> Manifest {
     Manifest { name: id.clone(), id, version: String::new(), command: String::new(), args: vec![], actions: vec![] }
 }
@@ -145,7 +166,7 @@ fn load_entries(dir: &Path, startup_error: Option<&str>) -> HashMap<String, Entr
             error = startup_error.map(String::from);
         }
         let status = if error.is_some() { Status::Error } else { Status::Stopped };
-        let entry = Entry { manifest, dir: path, token: random_token(), status, error, tx: None, child: None, restarts: vec![] };
+        let entry = Entry { manifest, dir: path, token: random_token(), status, error, tx: None, child: None, job: None, restarts: vec![] };
         entries.insert(key, entry);
     }
     entries
@@ -190,7 +211,20 @@ fn notify_changed(app: &AppHandle) {
     let _ = app.emit("plugins-changed", ());
 }
 
+/// プラグインが開いたままでも効くよう、名前を変えずに写しを取って空にする（追記で開いているので、続きは先頭から書かれる）
+fn rotate_log(dir: &Path) {
+    let path = dir.join("plugin.log");
+    if !std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG) {
+        return;
+    }
+    let _ = std::fs::copy(&path, dir.join("plugin.old.log"));
+    if let Ok(f) = OpenOptions::new().write(true).open(&path) {
+        let _ = f.set_len(0);
+    }
+}
+
 fn append_log(dir: &Path, line: &str) {
+    rotate_log(dir);
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(dir.join("plugin.log")) {
         let _ = writeln!(f, "{line}");
     }
@@ -212,13 +246,15 @@ fn spawn_process(app: &AppHandle, id: &str) {
     };
     let local = dir.join(&manifest.command);
     let program = if local.is_file() { local } else { PathBuf::from(&manifest.command) };
+    rotate_log(&dir);
     let log = OpenOptions::new().create(true).append(true).open(dir.join("plugin.log"));
     let mut cmd = Command::new(program);
     cmd.args(&manifest.args)
         .current_dir(&dir)
         .env("SIDEDECK_PORT", port.to_string())
         .env("SIDEDECK_TOKEN", &token)
-        .env("SIDEDECK_PLUGIN_ID", id)        .stdin(Stdio::null())
+        .env("SIDEDECK_PLUGIN_ID", id)
+        .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);
     match log.and_then(|f| Ok((f.try_clone()?, f))) {
         Ok((out, err)) => {
@@ -246,15 +282,35 @@ fn spawn_process(app: &AppHandle, id: &str) {
             let _ = AssignProcessToJobObject(HANDLE(host.job as _), HANDLE(child.as_raw_handle() as _));
         }
     }
+    let job = assign_own_job(&child);
     let child = Arc::new(Mutex::new(child));
-    host.entries.lock().unwrap().get_mut(id).map(|e| e.child = Some(child.clone()));
+    {
+        let mut entries = host.entries.lock().unwrap();
+        match entries.get_mut(id) {
+            Some(e) if e.token == token && e.child.is_none() => {
+                e.child = Some(child.clone());
+                e.job = job;
+            }
+            // 起動している間に再読み込みされた
+            _ => {
+                drop(entries);
+                terminate(&child, job);
+                return;
+            }
+        }
+    }
     notify_changed(app);
 
     let app = app.clone();
     let id = id.to_string();
     std::thread::spawn(move || {
+        let mut checks = 0u32;
         let code = loop {
             std::thread::sleep(Duration::from_millis(500));
+            checks = checks.wrapping_add(1);
+            if checks.is_multiple_of(20) {
+                rotate_log(&dir);
+            }
             match child.lock().unwrap().try_wait() {
                 Ok(Some(status)) => break status.code(),
                 Ok(None) => {}
@@ -270,6 +326,7 @@ fn spawn_process(app: &AppHandle, id: &str) {
                 return;
             }
             e.child = None;
+            e.job = None;
             e.tx = None;
             let now = Instant::now();
             e.restarts.retain(|t| now - *t < RESTART_WINDOW);
@@ -502,12 +559,12 @@ pub fn reload(app: &AppHandle) {
     let startup_error = host.port.is_none().then_some("プラグインの待ち受けを開始できていません。SideDeck を起動し直してください");
     let (old, ids) = {
         let mut entries = host.entries.lock().unwrap();
-        let children: Vec<Arc<Mutex<Child>>> = entries.values_mut().filter_map(|e| e.child.take()).collect();
+        let children: Vec<_> = entries.values_mut().filter_map(|e| Some((e.child.take()?, e.job.take()))).collect();
         *entries = load_entries(&host.dir, startup_error);
         (children, startable(&entries))
     };
-    for c in old {
-        let _ = c.lock().unwrap().kill();
+    for (child, job) in old {
+        terminate(&child, job);
     }
     notify_changed(app);
     for id in ids {
@@ -527,6 +584,43 @@ mod tests {
         let d = dir.join(folder);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("manifest.json"), manifest).unwrap();
+    }
+
+    #[test]
+    fn terminates_grandchildren() {
+        use std::io::Read;
+        let mut child = Command::new("cmd")
+            .args(["/c", r"%SystemRoot%\System32\ping.exe -n 30 127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let shared = create_job();
+        unsafe { AssignProcessToJobObject(HANDLE(shared as _), HANDLE(child.as_raw_handle() as _)) }.unwrap();
+        let job = assign_own_job(&child);
+        assert!(job.is_some());
+        let mut out = child.stdout.take().unwrap();
+        out.read_exact(&mut [0u8; 8]).unwrap();
+        let started = Instant::now();
+        terminate(&Mutex::new(child), job);
+        // ping（孫）が出力を持っているので、残っていれば EOF にならない
+        out.read_to_end(&mut Vec::new()).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn rotates_a_log_that_is_still_open() {
+        let dir = std::env::temp_dir().join(format!("sidedeck-plugin-log-test-{}", random_token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut held = OpenOptions::new().create(true).append(true).open(dir.join("plugin.log")).unwrap();
+        held.write_all(&vec![b'a'; MAX_LOG as usize + 1]).unwrap();
+        append_log(&dir, "next");
+        held.write_all(b"held").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("plugin.log")).unwrap(), "next\nheld");
+        assert_eq!(std::fs::metadata(dir.join("plugin.old.log")).unwrap().len(), MAX_LOG + 1);
+        drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

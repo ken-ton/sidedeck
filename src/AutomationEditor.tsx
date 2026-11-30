@@ -6,6 +6,7 @@ import {
   Automation,
   AUTOMATION_EXCLUDE,
   emptyTrigger,
+  needsConfirm,
   OBS_EVENT_LABELS,
   ObsEvent,
   Page,
@@ -120,6 +121,7 @@ export default function AutomationEditor({
     if (t.type === "time" && !/^\d{2}:\d{2}$/.test(t.time)) return onError("時刻を指定してください");
     const error = validateAction(a.action);
     if (error) return onError(error);
+    if (needsConfirm(a.action)) return onError("確認が必要な操作は、自動化では使えません");
     let trigger = t;
     if (t.type === "app_focus" || t.type === "app_blur") {
       const app = t.app.trim().toLowerCase();
@@ -163,7 +165,7 @@ export default function AutomationEditor({
 
         <section>
           <h2>実行する操作</h2>
-          <ActionEditor action={a.action} onChange={(action) => setA({ ...a, action })} folders={folders} exclude={AUTOMATION_EXCLUDE} onError={onError} />
+          <ActionEditor action={a.action} onChange={(action) => setA({ ...a, action })} folders={folders} exclude={AUTOMATION_EXCLUDE} noConfirm onError={onError} />
         </section>
 
         <div className="sheet-actions">

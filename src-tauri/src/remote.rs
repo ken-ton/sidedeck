@@ -259,8 +259,12 @@ async fn pair(State(app): State<AppHandle>, headers: HeaderMap, body: Bytes) -> 
     let name: String = req.name.chars().filter(|c| !c.is_control()).take(40).collect();
     let name = if name.trim().is_empty() { "端末".into() } else { name };
     let st = app.state::<AppState>();
-    st.config.lock().unwrap().remote.devices.push(Device { id: hex(&id), name, token_hash: hash(&token) });
-    st.save();
+    let id = hex(&id);
+    st.config.lock().unwrap().remote.devices.push(Device { id: id.clone(), name, token_hash: hash(&token) });
+    if st.save().is_err() {
+        st.config.lock().unwrap().remote.devices.retain(|d| d.id != id);
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     emit_changed(&app);
     ([(header::CACHE_CONTROL, "no-store")], axum::Json(json!({ "token": token }))).into_response()
 }
@@ -424,12 +428,13 @@ pub async fn remote_info(app: AppHandle) -> RemoteInfo {
 
 /// start が block_on を使うので、非同期ランタイムの外で動く同期コマンドにする
 #[tauri::command]
-pub fn remote_set_enabled(app: AppHandle, enabled: bool) {
+pub fn remote_set_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
     let st = app.state::<AppState>();
     st.config.lock().unwrap().remote.enabled = enabled;
-    st.save();
+    let saved = st.save();
     if enabled { start(&app) } else { stop(&app) }
     emit_changed(&app);
+    saved
 }
 
 #[derive(Serialize)]
@@ -467,10 +472,10 @@ pub async fn remote_cancel_pairing(app: AppHandle) {
 }
 
 #[tauri::command]
-pub async fn remote_revoke(app: AppHandle, id: String) {
+pub async fn remote_revoke(app: AppHandle, id: String) -> Result<(), String> {
     let st = app.state::<AppState>();
     st.config.lock().unwrap().remote.devices.retain(|d| d.id != id);
-    st.save();
+    let saved = st.save();
     let gone: Vec<u64> = {
         let remote = app.state::<Remote>();
         let mut hub = remote.0.lock().unwrap();
@@ -484,6 +489,7 @@ pub async fn remote_revoke(app: AppHandle, id: String) {
         emit_gone(&app, c);
     }
     emit_changed(&app);
+    saved
 }
 
 #[tauri::command]
