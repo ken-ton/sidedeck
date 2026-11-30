@@ -303,6 +303,8 @@ export type DeckData = {
   obs?: { enabled: boolean; url: string; password: string };
   /** デッキを前面に出す／下げるショートカット。未設定なら DEFAULT_TOGGLE_SHORTCUT、空配列なら無効 */
   toggleShortcut?: string[];
+  /** 右 Ctrl を単独で押しても、デッキを前面に出す／下げる */
+  toggleRightCtrl?: boolean;
   /** ボタンを光らせるために受信する MIDI のポート */
   midiInput?: string;
   /** API キーは設定ファイルではなく、Windows の資格情報マネージャーに保存する */

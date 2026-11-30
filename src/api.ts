@@ -89,6 +89,7 @@ export const api = {
   setShortcuts: (entries: { id: string; keys: string[] }[]) => invoke<{ id: string; error: string | null }[]>("set_shortcuts", { entries }),
   checkShortcut: (keys: string[]) => invoke<string | null>("check_shortcut", { keys }),
   suspendShortcuts: (suspended: boolean) => invoke<void>("suspend_shortcuts", { suspended }),
+  setRightCtrlToggle: (enabled: boolean) => invoke<void>("set_right_ctrl_toggle", { enabled }),
   takeStartupWarning: () => invoke<string | null>("take_startup_warning"),
   listPlugins: () => invoke<PluginInfo[]>("list_plugins"),
   pluginGetOptions: (pluginId: string, source: string, settings: Record<string, unknown>) =>

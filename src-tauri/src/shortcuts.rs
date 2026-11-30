@@ -120,6 +120,7 @@ pub fn set_all(app: &AppHandle, entries: Vec<Entry>) -> Vec<EntryResult> {
 /// キーを記録している間は、SideDeck 自身のショートカットを外す。
 /// 外さないと、登録済みのキーは Windows が横取りして、記録欄に届かずにボタンが実行されてしまう。
 pub fn suspend(app: &AppHandle, suspended: bool) {
+    crate::ctrltap::suspend(suspended);
     if suspended {
         let _ = app.global_shortcut().unregister_all();
         app.state::<Registered>().0.lock().unwrap().clear();

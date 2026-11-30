@@ -4,6 +4,7 @@ mod assistant;
 mod appvolume;
 mod audio;
 mod config;
+mod ctrltap;
 mod display;
 mod favicon;
 mod foreground;
@@ -509,6 +510,15 @@ async fn suspend_shortcuts(app: AppHandle, suspended: bool) {
 }
 
 #[tauri::command]
+async fn set_right_ctrl_toggle(app: AppHandle, enabled: bool) -> Result<(), String> {
+    ctrltap::set_enabled(enabled, move || {
+        input::wait_modifiers_released(Duration::from_secs(1));
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || toggle_deck_front(&handle));
+    })
+}
+
+#[tauri::command]
 async fn check_shortcut(app: AppHandle, keys: Vec<String>) -> Option<String> {
     shortcuts::check(&app, &keys)
 }
@@ -877,6 +887,7 @@ pub fn run() {
             set_shortcuts,
             take_startup_warning,
             suspend_shortcuts,
+            set_right_ctrl_toggle,
             list_plugins,
             plugin_get_options,
             set_plugin_buttons,

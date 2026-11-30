@@ -198,6 +198,11 @@ export default function Settings({ deck, status, onDeckChange, toggleShortcutErr
             usedBy={shortcutUserOf(deck.toggleShortcut ?? DEFAULT_TOGGLE_SHORTCUT)}
           />
           <p className="hint">Deck 用モニターでほかのアプリがデッキを隠しているときに押すと、デッキを手前に出します。もう一度押すと後ろに下げます。どちらもフォーカスは奪いません。</p>
+          <label className="switch-row">
+            <span>右 Ctrl を単独で押しても切り替える</span>
+            <input type="checkbox" className="switch" checked={!!deck.toggleRightCtrl} onChange={(e) => onDeckChange({ ...deck, toggleRightCtrl: e.target.checked })} />
+          </label>
+          <p className="hint">0.3 秒以内に離したときだけ反応し、右 Ctrl + C などの組み合わせはそのまま使えます。オンの間はキーボードを監視しますが、入力は記録しません。右 Ctrl を使うゲームやアンチチートのあるゲームでは、オフにしてください。</p>
         </section>
 
         <section>

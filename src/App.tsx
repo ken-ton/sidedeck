@@ -397,6 +397,12 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entriesKey]);
 
+  const rightCtrl = deck && !!deck.toggleRightCtrl;
+  useEffect(() => {
+    if (rightCtrl === null) return;
+    api.setRightCtrlToggle(rightCtrl).catch((e) => showToast(String(e)));
+  }, [rightCtrl]);
+
   const pluginButtons = useMemo(
     () =>
       deck?.pages.flatMap((p) =>
